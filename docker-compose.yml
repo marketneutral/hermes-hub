@@ -1,0 +1,71 @@
+# Minimal JupyterHub + DockerSpawner hub for per-user Hermes containers.
+#
+# Prep (Linux server):
+#   mkdir -p ~/hermes-homes                      # or /var/lib/hermes-homes
+#   export HERMES_HOMES_DIR=$HOME/hermes-homes
+#   export HUB_ORIGIN=http://<this-host>:8080    # URL users' browsers will type
+#   export HERMES_DEMO_PASSWORD='***'       # shared USER login (min 8 chars)
+#   export HERMES_ADMIN_PASSWORD="$(openssl rand -base64 32)"  # admin (min 32 chars)
+#   export HERMES_AUTH_SECRET="$(openssl rand -hex 32)"
+#
+# Run:
+#   docker compose up -d --build
+#
+# Login: any username + HERMES_DEMO_PASSWORD (first login creates the user).
+# Admin: a name in admin_users + HERMES_ADMIN_PASSWORD. No Linux accounts needed.
+
+name: hermes-hub
+
+services:
+  hub:
+    build: ./hub
+    environment:
+      HUB_ORIGIN: "${HUB_ORIGIN:-http://localhost:8080}"
+      HERMES_NET_CIDR: "172.28.0.0/24"
+      HERMES_HOMES_DIR: "${HERMES_HOMES_DIR:-/var/lib/hermes-homes}"
+      HERMES_AGENT_IMAGE: "${HERMES_AGENT_IMAGE:-nousresearch/hermes-agent}"
+      HERMES_MODEL_DIR: "${HERMES_MODEL_DIR:-/var/lib/hermes-models}"
+      HERMES_DEMO_PASSWORD: "***}"
+      HERMES_ADMIN_PASSWORD: "${HERMES_ADMIN_PASSWORD:-change-me-admin-password-0123456789abcdef}"
+      HERMES_AUTH_SECRET: "${HERMES_…eme}"
+      M365_TENANT_ID: "${M365_TENANT_ID:-}"
+      M365_CLIENT_ID: "${M365_CLIENT_ID:-}"
+    volumes:
+      - ./jupyterhub_config.py:/etc/jupyterhub/jupyterhub_config.py:ro
+      - ./templates:/etc/jupyterhub/templates:ro   # rebranded login/home/base templates
+      - ./scripts:/etc/jupyterhub/scripts:ro       # copied into each user's PATH at spawn
+      - /var/run/docker.sock:/var/run/docker.sock
+      - "${HERMES_HOMES_DIR:-/var/lib/hermes-homes}:${HERMES_HOMES_DIR:-/var/lib/hermes-homes}"
+    networks: [hermes-net]
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    ports: ["${PUBLISH_PORT:-8080}:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [hermes-net]
+    depends_on: [hub]
+    restart: unless-stopped
+
+  asr:
+    # Persistent transcription endpoint — OpenAI-compatible API (speaches).
+    # Survives user-container churn; one warm model for everyone.
+    #   Inside the network:  http://asr:8000            (Docker DNS)
+    #   Outside:             $HUB_ORIGIN/asr/           (via nginx)
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    environment:
+      WHISPER__MODEL: "${WHISPER_MODEL:-Systran/faster-whisper-medium}"  # CPU: small/medium; large-v3 wants GPU
+      WHISPER__COMPUTE_TYPE: "int8"
+    volumes:
+      # Same shared cache the user containers mount — model downloads ONCE, total.
+      - "${HERMES_MODEL_DIR:-/var/lib/hermes-models}:/home/ubuntu/.cache/huggingface/hub"
+    networks: [hermes-net]
+    restart: unless-stopped
+
+networks:
+  hermes-net:
+    name: hermes-net  # DockerSpawner.network_name must match exactly
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24  # must match HERMES_NET_CIDR
